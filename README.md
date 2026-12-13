@@ -64,7 +64,7 @@ If Zoraxy runs in Docker, put the plugin folder into the mounted `plugins` direc
 | Folders | In jiggle mode, drop an app onto the centre of another app or folder. Tap a folder to open it; in jiggle mode you can rename it there. Drag an app out and hold for a moment to take it back to the home screen. |
 | Rearrange | Long-press or right-click an icon. While icons jiggle, drag them between pages (hold at a screen edge to flip) or onto or off the dock. Tap **Done** or press Esc. |
 | Theme, sign out, settings | Tap your avatar |
-| Open in a new tab | ⌘/Ctrl-click |
+| Open in a new tab | ⌘/Ctrl-click, or turn on **Open apps in a new tab** in the plugin settings to make it the default |
 
 ## Security notes
 

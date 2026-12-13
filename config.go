@@ -34,9 +34,10 @@ type Settings struct {
 	PublicURL     string                 `json:"public_url"`  // https://home.example.com, used for the OIDC callback
 	Title         string                 `json:"title"`
 	OIDC          OIDCSettings           `json:"oidc"`
-	AdminGroup    string                 `json:"admin_group"`    // members can manage apps and users from the homepage
-	AllowedGroups []string               `json:"allowed_groups"` // empty = anyone the identity provider lets through
-	PasswordLogin bool                   `json:"password_login"` // allow local accounts (accounts.json)
+	AdminGroup    string                 `json:"admin_group"`     // members can manage apps and users from the homepage
+	AllowedGroups []string               `json:"allowed_groups"`  // empty = anyone the identity provider lets through
+	PasswordLogin bool                   `json:"password_login"`  // allow local accounts (accounts.json)
+	OpenInNewTab  bool                   `json:"open_in_new_tab"` // apps open in a new browser tab instead of replacing the homepage
 	SessionSecret string                 `json:"session_secret"`
 	Apps          map[string]AppOverride `json:"apps"`          // keyed by the rule's matching domain
 	Themes        []Theme                `json:"themes"`        // custom themes, built-ins live in themes.go

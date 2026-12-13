@@ -459,6 +459,7 @@ function setHomeData(data) {
   state.apps = new Map(data.apps.map((a) => [a.id, a]));
   state.layout = normalizeLayout(data.layout);
   state.themes = data.themes || [];
+  state.newTab = !!data.newTab;
   applyTheme(themeById(state.layout.theme) || data.theme);
 }
 
@@ -491,6 +492,10 @@ async function refresh() {
 /* ---------- Launching ---------- */
 
 function launch(appNode, url) {
+  if (state.newTab) {
+    window.open(url, '_blank', 'noopener');
+    return;
+  }
   const icon = appNode.querySelector('.app-icon');
   const r = icon.getBoundingClientRect();
   const fx = $('launch');

@@ -220,6 +220,7 @@ function renderSettings() {
   f.admin_group.value = s.admin_group || '';
   f.allowed_groups.value = (s.allowed_groups || []).join(', ');
   f.password_login.checked = !!s.password_login;
+  f.open_in_new_tab.checked = !!s.open_in_new_tab;
   $('callback-url').textContent = s.public_url ? s.callback_url : 'Set the homepage URL first';
 }
 
@@ -661,6 +662,7 @@ function wire() {
         admin_group: form.admin_group.value.trim(),
         allowed_groups: split(form.allowed_groups.value),
         password_login: form.password_login.checked,
+        open_in_new_tab: form.open_in_new_tab.checked,
       });
       await load();
       renderSettings();

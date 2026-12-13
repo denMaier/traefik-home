@@ -423,6 +423,7 @@ func (a *App) RegisterHomepage(mux *http.ServeMux) {
 			"layout": layout,
 			"themes": allThemes(s),
 			"theme":  resolveTheme(s, layout.Theme),
+			"newTab": s.OpenInNewTab,
 		})
 	}))
 
@@ -777,6 +778,7 @@ func (a *App) adminHandler(prefix string, full bool) http.Handler {
 				s.AdminGroup = strings.TrimSpace(in.AdminGroup)
 				s.AllowedGroups = cleanList(in.AllowedGroups)
 				s.PasswordLogin = in.PasswordLogin
+				s.OpenInNewTab = in.OpenInNewTab
 			})
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, err)
@@ -855,10 +857,11 @@ func publicSettings(s Settings) map[string]any {
 			"groups_claim":  s.OIDC.GroupsClaim,
 			"provider_name": s.OIDC.ProviderName,
 		},
-		"admin_group":    s.AdminGroup,
-		"allowed_groups": s.AllowedGroups,
-		"password_login": s.PasswordLogin,
-		"callback_url":   strings.TrimRight(s.PublicURL, "/") + "/auth/callback",
+		"admin_group":     s.AdminGroup,
+		"allowed_groups":  s.AllowedGroups,
+		"password_login":  s.PasswordLogin,
+		"open_in_new_tab": s.OpenInNewTab,
+		"callback_url":    strings.TrimRight(s.PublicURL, "/") + "/auth/callback",
 	}
 }
 
