@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.7](https://github.com/denMaier/zoraxy-home/compare/v0.3.6...v0.3.7) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** require Go 1.27.5 ([#21](https://github.com/denMaier/zoraxy-home/issues/21)) ([951f728](https://github.com/denMaier/zoraxy-home/commit/951f728cfcbd8a2e7c44927a7de2b5df03c66a01))
+
 ## [0.3.6](https://github.com/denMaier/zoraxy-home/compare/v0.3.5...v0.3.6) (2026-12-09)
 
 
