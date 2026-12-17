@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.8](https://github.com/denMaier/zoraxy-home/compare/v0.3.7...v0.3.8) (2026-12-16)
+
+
+### Bug Fixes
+
+* **deps:** Bump golang.org/x/crypto ([8a2b5b7](https://github.com/denMaier/zoraxy-home/commit/8a2b5b7b1d594ee9b96c7a3d802c7b7841e0118a))
+* **deps:** Bump golang.org/x/crypto from 0.60.0 to 0.61.0 in the go group ([#23](https://github.com/denMaier/zoraxy-home/issues/23)) ([8a2b5b7](https://github.com/denMaier/zoraxy-home/commit/8a2b5b7b1d594ee9b96c7a3d802c7b7841e0118a))
+
+## [0.3.7](https://github.com/denMaier/zoraxy-home/compare/v0.3.6...v0.3.7) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** require Go 1.27.5 ([#21](https://github.com/denMaier/zoraxy-home/issues/21)) ([951f728](https://github.com/denMaier/zoraxy-home/commit/951f728cfcbd8a2e7c44927a7de2b5df03c66a01))
+
 ## [0.3.6](https://github.com/denMaier/zoraxy-home/compare/v0.3.5...v0.3.6) (2026-12-09)
 
 
