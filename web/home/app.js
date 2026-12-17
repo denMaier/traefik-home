@@ -491,11 +491,15 @@ async function refresh() {
 
 /* ---------- Launching ---------- */
 
+// openApp follows the "Open apps in a new tab" setting; the homepage stays open in that case
+function openApp(url) {
+  if (!state.newTab) return location.assign(url);
+  window.open(url, '_blank', 'noopener');
+  closeSpotlight();
+}
+
 function launch(appNode, url) {
-  if (state.newTab) {
-    window.open(url, '_blank', 'noopener');
-    return;
-  }
+  if (state.newTab) return openApp(url);
   const icon = appNode.querySelector('.app-icon');
   const r = icon.getBoundingClientRect();
   const fx = $('launch');
@@ -964,8 +968,14 @@ function wire() {
     if (e.key === 'ArrowUp') { e.preventDefault(); moveSelection(-1); }
     if (e.key === 'Enter' && results[selected]) {
       e.preventDefault();
-      location.assign(results[selected].url);
+      openApp(results[selected].url);
     }
+  });
+  $('spotlight-results').addEventListener('click', (e) => {
+    const link = e.target.closest('.result');
+    if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // let the browser open a tab
+    e.preventDefault();
+    openApp(link.href);
   });
 
   // Lock screen: tap, Enter or swipe up

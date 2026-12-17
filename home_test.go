@@ -1,8 +1,13 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestReconcile(t *testing.T) {
@@ -157,5 +162,53 @@ func TestVisibleApps(t *testing.T) {
 	}
 	if got := ids(a.visibleApps(s, User{Groups: []string{"admins"}})); len(got) != 4 {
 		t.Errorf("admin sees %v", got)
+	}
+}
+
+func TestOpenInNewTabSetting(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, _ := LoadUserStore(dir)
+	accounts, _ := LoadAccountStore(dir)
+	a := &App{cfg: cfg, users: users, accounts: accounts, auth: NewAuthenticator(cfg), routes: &RouteSource{}}
+	if err := accounts.Put(Account{Username: "alex"}, "correct horse", true); err != nil {
+		t.Fatal(err)
+	}
+	users.Upsert(User{Sub: localSub("alex"), Name: "alex"})
+	home := http.NewServeMux()
+	a.RegisterHomepage(home)
+	admin := a.adminHandler("/ui", true)
+
+	newTab := func() bool {
+		tok, _ := sign(cfg.Get().SessionSecret, sessionData{Sub: localSub("alex"), Expires: time.Now().Add(sessionTTL).Unix()})
+		r := httptest.NewRequest("GET", "/api/home", nil)
+		r.Header.Set("Cookie", sessionCookie+"="+tok)
+		w := httptest.NewRecorder()
+		home.ServeHTTP(w, r)
+		var out struct {
+			NewTab bool `json:"newTab"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&out); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("/api/home: %d %v", w.Code, err)
+		}
+		return out.NewTab
+	}
+	if newTab() {
+		t.Fatal("new tab is on by default")
+	}
+
+	w := httptest.NewRecorder()
+	admin.ServeHTTP(w, httptest.NewRequest("POST", "/ui/api/settings", strings.NewReader(`{"password_login":true,"open_in_new_tab":true}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("save settings: %d %s", w.Code, w.Body)
+	}
+	if !newTab() {
+		t.Fatal("saved setting not sent to the homepage")
+	}
+	if publicSettings(cfg.Get())["open_in_new_tab"] != true {
+		t.Fatal("setting missing from the admin page")
 	}
 }

@@ -27,9 +27,6 @@
         <label class="row"><span>Listen address</span><input name="listen_addr" placeholder="127.0.0.1:8099"></label>
         <div class="row hint">Point a Zoraxy HTTP proxy rule for the homepage URL at the listen address. Changing the address needs a plugin restart.</div>
 
-        <label class="row toggle"><span>Open apps in a new tab</span><input name="open_in_new_tab" type="checkbox" role="switch"></label>
-        <div class="row hint">Clicking an app opens it in a new browser tab and keeps the homepage open.</div>
-
         <label class="row"><span>Issuer</span><input name="issuer" placeholder="https://auth.example.com" inputmode="url"></label>
         <label class="row"><span>Client ID</span><input name="client_id"></label>
         <label class="row"><span>Client secret</span><input name="client_secret" type="password" autocomplete="new-password"></label>
@@ -44,6 +41,9 @@
 
         <label class="row toggle"><span>Password sign-in</span><input name="password_login" type="checkbox" role="switch"></label>
         <div class="row hint">Lets the local accounts below sign in with a username and password, with or without OIDC. Leave the OIDC fields empty to use passwords only.</div>
+
+        <label class="row toggle"><span>Open apps in a new tab</span><input name="open_in_new_tab" type="checkbox" role="switch"></label>
+        <div class="row hint">Clicking an app opens it in a new browser tab and keeps the homepage open.</div>
 
         <div class="actions">
           <button type="button" class="secondary" id="test-oidc">Test discovery</button>
