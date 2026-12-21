@@ -91,7 +91,7 @@ func TestClientIP(t *testing.T) {
 	r.RemoteAddr = "127.0.0.1:5000"
 	r.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.9")
 	if got := clientIP(r); got != "203.0.113.9" {
-		t.Fatalf("behind Zoraxy: %q", got)
+		t.Fatalf("behind Traefik: %q", got)
 	}
 	r.RemoteAddr = "198.51.100.4:5000"
 	if got := clientIP(r); got != "198.51.100.4" {

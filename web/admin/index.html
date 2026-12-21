@@ -3,29 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="zoraxy.csrf.Token" content="{{.csrfToken}}">
   <title>{{.title}} Settings</title>
   <link rel="stylesheet" href="admin.css">
   <script src="admin.js" defer></script>
 </head>
-<body class="{{if .embedded}}embedded{{end}}">
+<body>
   <div class="wrap">
     <header class="topbar">
-      {{if not .embedded}}<a class="back" href="/">‹ Home</a>{{end}}
+      <a class="back" href="/">‹ Home</a>
       <h1>Settings</h1>
       <p class="sub" id="sync-line">Loading…</p>
     </header>
 
     <div class="toast" id="toast" role="status" aria-live="polite" popover="manual"></div>
 
-    {{if .embedded}}
     <section class="group" id="signin-section">
       <h2>Sign-in</h2>
       <div class="card" id="settings-form">
         <label class="row"><span>Homepage URL</span><input name="public_url" placeholder="https://home.example.com" inputmode="url"></label>
         <label class="row"><span>Title</span><input name="title" placeholder="Home"></label>
-        <label class="row"><span>Listen address</span><input name="listen_addr" placeholder="127.0.0.1:8099"></label>
-        <div class="row hint">Point a Zoraxy HTTP proxy rule for the homepage URL at the listen address. Changing the address needs a plugin restart.</div>
 
         <label class="row"><span>Issuer</span><input name="issuer" placeholder="https://auth.example.com" inputmode="url"></label>
         <label class="row"><span>Client ID</span><input name="client_id"></label>
@@ -51,7 +47,15 @@
         </div>
       </div>
     </section>
-    {{end}}
+
+    <section class="group">
+      <div class="group-head">
+        <h2>Access rules</h2>
+        <button type="button" class="link" id="new-rule">New rule</button>
+      </div>
+      <ul class="card list" id="rule-list"></ul>
+      <p class="foot">Match routes by domain glob (e.g. <code>*.mngt.example.com</code>) or Traefik router name (<code>router:*-hidden*</code>) to set default groups, hide routes, or assign a starter folder.</p>
+    </section>
 
     <section class="group">
       <div class="group-head">
@@ -60,7 +64,7 @@
       </div>
       <input class="filter" id="app-filter" type="search" placeholder="Filter apps" aria-label="Filter apps">
       <ul class="card list" id="app-list"></ul>
-      <p class="foot">Every enabled HTTP proxy rule becomes an app. Restrict an app to groups, rename it or give it another icon here; users arrange their own home screens.</p>
+      <p class="foot">Every enabled Traefik HTTP router becomes an app. Restrict an app to groups, rename it, assign a starter folder or give it another icon here; users arrange their own home screens.</p>
     </section>
 
     <section class="group">
@@ -88,6 +92,28 @@
     </section>
   </div>
 
+  <dialog class="editor" id="rule-editor">
+    <div class="editor-body" id="rule-form">
+      <div class="editor-head">
+        <button type="button" class="link" id="rule-cancel">Cancel</button>
+        <strong id="rule-title">Rule</strong>
+        <button type="button" class="link strong" id="rule-save">Save</button>
+      </div>
+      <div class="card">
+        <label class="row"><span>Pattern</span><input name="match" placeholder="*.mngt.example.com or router:*-hidden*" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <div class="row hint">Matches the route's domain by default. Prefix with <code>router:</code> to match Traefik's router name.</div>
+        <label class="row"><span>Starter folder</span><input name="folder" maxlength="40" placeholder="Optional, e.g. Admin"></label>
+        <label class="row toggle"><span>Hide matching apps</span><input name="hidden" type="checkbox" role="switch"></label>
+      </div>
+      <div class="card">
+        <div class="row stack"><span>Visible to groups</span><div class="chips" id="rule-chips"></div>
+          <input name="groups_extra" placeholder="Other groups, comma separated"></div>
+        <div class="row hint">No group selected: does not restrict visibility by group. Admins always see every visible app.</div>
+      </div>
+      <div class="editor-foot"><button type="button" class="link danger" id="rule-delete">Delete rule</button></div>
+    </div>
+  </dialog>
+
   <dialog class="editor" id="app-editor">
     <div class="editor-body" id="app-form">
       <div class="editor-head">
@@ -101,18 +127,20 @@
         <label class="row"><span>Icon</span><input name="icon" placeholder="slug or https://…"></label>
         <div class="row hint">Slugs come from <a href="https://dashboard-icons.homarr.dev" target="_blank" rel="noopener">dashboard-icons</a>, e.g. <code>jellyfin</code>, <code>immich</code>, <code>proxmox</code>.</div>
         <label class="row"><span>Link</span><input name="url" placeholder="https://…" inputmode="url"></label>
+        <label class="row"><span>Starter folder</span><input name="folder" maxlength="40" placeholder="Optional"></label>
         <label class="row toggle"><span>Show on homepage</span><input name="visible" type="checkbox" role="switch"></label>
-        <div class="row hint" id="editor-tag-hidden" hidden>Hidden by the <code>home:hidden</code> tag on the Zoraxy rule.</div>
+        <div class="row hint" id="editor-rule-hidden" hidden></div>
       </div>
       <div class="card">
         <div class="row stack"><span>Visible to groups</span><div class="chips" id="group-chips"></div>
           <input name="groups_extra" placeholder="Other groups, comma separated"></div>
         <div class="row hint">No group selected: every signed-in user sees it. Admins always see every visible app.</div>
-        <div class="row hint" id="editor-tag-groups" hidden></div>
+        <div class="row hint" id="editor-rule-groups" hidden></div>
       </div>
       <div class="editor-foot"><button type="button" class="link danger" id="editor-reset">Reset to defaults</button></div>
     </div>
   </dialog>
+
   <dialog class="editor" id="theme-editor">
     <div class="editor-body" id="theme-form">
       <div class="editor-head">
@@ -162,6 +190,7 @@
       <div class="editor-foot"><button type="button" class="link danger" id="theme-delete">Delete theme</button></div>
     </div>
   </dialog>
+
   <dialog class="editor" id="account-editor">
     <div class="editor-body" id="account-form">
       <div class="editor-head">

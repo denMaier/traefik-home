@@ -1,4 +1,4 @@
-module zoraxyhome
+module traefikhome
 
 go 1.27.5
 

@@ -158,7 +158,7 @@ func (s *AccountStore) Delete(username string) error {
 }
 
 // dummyHash keeps the timing of unknown usernames close to wrong passwords
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("zoraxy-home-dummy"), bcrypt.DefaultCost)
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("traefik-home-dummy"), bcrypt.DefaultCost)
 
 // Verify checks a username and password
 func (s *AccountStore) Verify(username, password string) (Account, bool) {
@@ -228,8 +228,8 @@ func (l *limiter) Reset(key string) {
 	delete(l.fails, key)
 }
 
-// clientIP trusts Zoraxy's forwarding headers only when the request comes from
-// loopback, which is how Zoraxy reaches the homepage listener.
+// clientIP trusts reverse-proxy forwarding headers only when the request comes
+// from loopback, which is how Traefik reaches the homepage listener.
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

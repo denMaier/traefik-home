@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	sessionCookie = "zh_session"
-	flowCookie    = "zh_oidc"
+	sessionCookie = "th_session"
+	flowCookie    = "th_oidc"
 	sessionTTL    = 14 * 24 * time.Hour
 	flowTTL       = 10 * time.Minute
 )
@@ -174,7 +174,7 @@ func safeNext(next string) string {
 func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	s := a.cfg.Get()
 	if !s.OIDCReady() {
-		http.Error(w, "Sign-in is not configured yet. Open the Home plugin in Zoraxy to set up sign-in.", http.StatusServiceUnavailable)
+		http.Error(w, "Sign-in is not configured yet. Set PUBLIC_URL and OIDC_* environment variables or edit data/config.json.", http.StatusServiceUnavailable)
 		return
 	}
 	p, err := a.getProvider(s)

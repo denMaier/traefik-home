@@ -1,0 +1,23 @@
+[Unit]
+Description=Traefik Home
+After=network-online.target traefik.service
+Wants=network-online.target traefik.service
+
+[Container]
+Image=ghcr.io/denmaier/traefik-home:latest
+ContainerName=traefik-home
+Network=host
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=ALL
+Volume=/srv/traefik-home/data:/data:Z
+Environment=DATA_DIR=/data
+Environment=LISTEN_ADDR=127.0.0.1:8099
+Environment=TRAEFIK_API_URL=http://127.0.0.1:8080
+
+[Service]
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target default.target

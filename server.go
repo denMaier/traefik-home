@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -28,20 +30,24 @@ type App struct {
 
 // HomeApp is one icon on the home screen
 type HomeApp struct {
-	ID   string   `json:"id"`
-	Name string   `json:"name"`
-	URL  string   `json:"url"`
-	Icon string   `json:"icon"` // URL or dashboard-icons slug
-	Tags []string `json:"tags,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Icon   string `json:"icon"` // URL or dashboard-icons slug
+	Folder string `json:"folder,omitempty"`
 }
 
-// AdminApp is a proxy rule together with its homepage override
+// AdminApp is a Traefik route together with its homepage override and matched rules
 type AdminApp struct {
 	HomeApp
-	Route    Route       `json:"route"`
-	Override AppOverride `json:"override"`
-	Hidden   bool        `json:"hidden"`
-	Groups   []string    `json:"groups"`
+	Route        Route       `json:"route"`
+	Override     AppOverride `json:"override"`
+	Hidden       bool        `json:"hidden"`
+	Groups       []string    `json:"groups"`
+	MatchedRules []string    `json:"matched_rules,omitempty"`
+	RuleHidden   bool        `json:"rule_hidden,omitempty"`
+	RuleGroups   []string    `json:"rule_groups,omitempty"`
+	RuleFolder   string      `json:"rule_folder,omitempty"`
 }
 
 /* App catalog */
@@ -68,32 +74,69 @@ func hostOf(rawURL string) string {
 	return strings.ToLower(u.Hostname())
 }
 
-// homeTags splits a rule's tags into the home:<group> tags that control
-// access and the rest, which name starter folders. home:hidden hides the app
-// and home:admin stands for the configured admin group.
-func homeTags(tags []string, adminGroup string) (hidden bool, groups, rest []string) {
-	for _, t := range tags {
-		t = strings.TrimSpace(t)
-		if len(t) < 5 || !strings.EqualFold(t[:5], "home:") {
-			rest = append(rest, t)
-			continue
-		}
-		switch g := strings.TrimSpace(t[5:]); g {
-		case "hidden":
-			hidden = true
-		case "admin":
-			if adminGroup != "" {
-				groups = append(groups, adminGroup)
-			}
-		default:
-			groups = append(groups, g)
+// validateRulePattern checks that a rule's glob pattern is valid.
+func validateRulePattern(pattern string) error {
+	p := strings.TrimSpace(pattern)
+	if p == "" {
+		return errors.New("rule pattern cannot be empty")
+	}
+	if rest, ok := strings.CutPrefix(strings.ToLower(p), "router:"); ok {
+		p = strings.TrimSpace(rest)
+		if p == "" {
+			return errors.New("router: pattern cannot be empty")
 		}
 	}
+	if _, err := path.Match(p, ""); err != nil {
+		return fmt.Errorf("invalid pattern %q: %w", pattern, err)
+	}
+	return nil
+}
+
+// matchRule checks whether a route matches an AccessRule.
+// Plain patterns match against the route's domain (e.g. "*.mngt.example.com").
+// Patterns prefixed with "router:" match against Traefik's router name (e.g. "router:*-hidden*").
+func matchRule(rule AccessRule, r Route) bool {
+	p := strings.TrimSpace(rule.Match)
+	if p == "" {
+		return false
+	}
+	target := strings.ToLower(r.Domain)
+	lower := strings.ToLower(p)
+	if rest, ok := strings.CutPrefix(lower, "router:"); ok {
+		p = strings.TrimSpace(rest)
+		target = strings.ToLower(r.Router)
+	} else {
+		p = lower
+	}
+	if p == "" || target == "" {
+		return false
+	}
+	ok, err := path.Match(p, target)
+	return err == nil && ok
+}
+
+// applyRules evaluates all matching AccessRules for a route (fail-closed:
+// Hidden is OR'd, Groups are unioned, first matching Folder wins).
+func applyRules(rules []AccessRule, r Route) (matched []string, hidden bool, groups []string, folder string) {
+	for _, rule := range rules {
+		if !matchRule(rule, r) {
+			continue
+		}
+		matched = append(matched, rule.Match)
+		if rule.Hidden {
+			hidden = true
+		}
+		groups = append(groups, rule.Groups...)
+		if folder == "" && strings.TrimSpace(rule.Folder) != "" {
+			folder = strings.TrimSpace(rule.Folder)
+		}
+	}
+	groups = cleanList(groups)
 	return
 }
 
-// catalog merges live Zoraxy routes with admin overrides. Disabled rules and the
-// homepage's own domain are left out. home: tags on the rule add to the override.
+// catalog merges live Traefik routes with AccessRules and per-app overrides.
+// Disabled rules and the homepage's own domain are left out.
 func (a *App) catalog(s Settings) []AdminApp {
 	self := hostOf(s.PublicURL)
 	var out []AdminApp
@@ -102,19 +145,23 @@ func (a *App) catalog(s Settings) []AdminApp {
 			continue
 		}
 		o := s.Apps[r.Domain]
-		hidden, groups, tags := homeTags(r.Tags, s.AdminGroup)
+		matched, ruleHidden, ruleGroups, ruleFolder := applyRules(s.Rules, r)
 		app := AdminApp{
 			HomeApp: HomeApp{
-				ID:   r.Domain,
-				Name: firstNonEmpty(o.Name, defaultName(r.Domain)),
-				URL:  firstNonEmpty(o.URL, "https://"+r.Domain),
-				Icon: firstNonEmpty(o.Icon, defaultIcon(r.Domain)),
-				Tags: tags,
+				ID:     r.Domain,
+				Name:   firstNonEmpty(o.Name, defaultName(r.Domain)),
+				URL:    firstNonEmpty(o.URL, "https://"+r.Domain),
+				Icon:   firstNonEmpty(o.Icon, defaultIcon(r.Domain)),
+				Folder: firstNonEmpty(o.Folder, ruleFolder),
 			},
-			Route:    r,
-			Override: o,
-			Hidden:   o.Hidden || hidden,
-			Groups:   cleanList(append(append([]string(nil), o.Groups...), groups...)),
+			Route:        r,
+			Override:     o,
+			Hidden:       o.Hidden || ruleHidden,
+			Groups:       cleanList(append(append([]string(nil), o.Groups...), ruleGroups...)),
+			MatchedRules: matched,
+			RuleHidden:   ruleHidden,
+			RuleGroups:   ruleGroups,
+			RuleFolder:   ruleFolder,
 		}
 		out = append(out, app)
 	}
@@ -220,43 +267,40 @@ func reconcile(l *Layout, apps []HomeApp) Layout {
 	return out
 }
 
-// defaultLayout gives a first-time user a starting point: apps sharing a Zoraxy
-// tag go into a folder named after it, four untagged apps go into the dock.
+// defaultLayout gives a first-time user a starting point: apps sharing a
+// starter folder go into a folder named after it, four ungrouped apps go into the dock.
 func defaultLayout(apps []HomeApp) Layout {
 	out := Layout{Order: []string{}, Dock: []string{}, Folders: map[string]Folder{}}
-	byTag := map[string][]string{}
-	var tags []string
+	byFolder := map[string][]string{}
+	var folders []string
 	for _, a := range apps {
-		if len(a.Tags) == 0 {
+		f := strings.TrimSpace(a.Folder)
+		if f == "" {
 			continue
 		}
-		t := strings.TrimSpace(a.Tags[0])
-		if t == "" {
-			continue
+		if _, ok := byFolder[f]; !ok {
+			folders = append(folders, f)
 		}
-		if _, ok := byTag[t]; !ok {
-			tags = append(tags, t)
-		}
-		byTag[t] = append(byTag[t], a.ID)
+		byFolder[f] = append(byFolder[f], a.ID)
 	}
 	inFolder := map[string]string{}
-	for _, t := range tags {
-		if len(byTag[t]) < 2 {
+	for _, f := range folders {
+		if len(byFolder[f]) < 2 {
 			continue
 		}
-		id := "f_" + slugify(t)
+		id := "f_" + slugify(f)
 		if id == "f_" {
 			id = "f_" + randomHex(3)
 		}
 		if _, dup := out.Folders[id]; dup {
 			id += "_" + randomHex(2)
 		}
-		name := t
+		name := f
 		if len(name) > maxFolderName {
 			name = name[:maxFolderName]
 		}
-		out.Folders[id] = Folder{Name: name, Apps: byTag[t]}
-		for _, a := range byTag[t] {
+		out.Folders[id] = Folder{Name: name, Apps: byFolder[f]}
+		for _, a := range byFolder[f] {
 			inFolder[a] = id
 		}
 	}
@@ -317,7 +361,7 @@ func (a *App) currentUser(r *http.Request) (User, bool) {
 // lock screen form instead of redirecting.
 func (a *App) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 	s := a.cfg.Get()
-	if r.Header.Get("X-Requested-With") != "zoraxy-home" {
+	if r.Header.Get("X-Requested-With") != "traefik-home" {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing request header"})
 		return
 	}
@@ -449,8 +493,8 @@ func (a *App) RegisterHomepage(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, clean)
 	}))
 
-	// Admin pages for members of the admin group, without the OIDC settings
-	adminPage := a.adminHandler("/settings", false)
+	// Full admin settings page for authenticated members of the admin group
+	adminPage := a.adminHandler("/settings")
 	mux.Handle("/settings/", a.requireAdminHandler(adminPage))
 	mux.HandleFunc("GET /settings", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/settings/", http.StatusMovedPermanently)
@@ -464,7 +508,7 @@ func (a *App) requireUser(next func(http.ResponseWriter, *http.Request, User)) h
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "not signed in"})
 			return
 		}
-		if r.Method != http.MethodGet && r.Header.Get("X-Requested-With") != "zoraxy-home" {
+		if r.Method != http.MethodGet && r.Header.Get("X-Requested-With") != "traefik-home" {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing request header"})
 			return
 		}
@@ -487,7 +531,7 @@ func (a *App) requireAdminHandler(next http.Handler) http.Handler {
 			http.Error(w, "Only members of the admin group can open settings.", http.StatusForbidden)
 			return
 		}
-		if r.Method != http.MethodGet && r.Header.Get("X-Requested-With") != "zoraxy-home" {
+		if r.Method != http.MethodGet && r.Header.Get("X-Requested-With") != "traefik-home" {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "missing request header"})
 			return
 		}
@@ -495,18 +539,12 @@ func (a *App) requireAdminHandler(next http.Handler) http.Handler {
 	})
 }
 
-/* Plugin UI inside Zoraxy */
-
-// RegisterPluginUI serves the full admin page, including OIDC settings. It is only
-// reachable on 127.0.0.1 through Zoraxy's authenticated plugin UI proxy.
-func (a *App) RegisterPluginUI(mux *http.ServeMux) {
-	mux.Handle(UI_PATH+"/", a.adminHandler(UI_PATH, true))
-}
+/* Admin settings */
 
 var adminTmpl = template.Must(template.ParseFS(webFS, "web/admin/index.html"))
 
-// adminHandler serves the admin page and its API below prefix
-func (a *App) adminHandler(prefix string, full bool) http.Handler {
+// adminHandler serves the settings page and its API below prefix
+func (a *App) adminHandler(prefix string) http.Handler {
 	assets, _ := fs.Sub(webFS, "web/admin")
 	mux := http.NewServeMux()
 
@@ -514,9 +552,7 @@ func (a *App) adminHandler(prefix string, full bool) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		adminTmpl.Execute(w, map[string]any{
-			"csrfToken": r.Header.Get("X-Zoraxy-Csrf"),
-			"embedded":  full,
-			"title":     a.cfg.Get().Title,
+			"title": a.cfg.Get().Title,
 		})
 	})
 	mux.Handle("GET /admin.js", http.FileServer(http.FS(assets)))
@@ -543,33 +579,70 @@ func (a *App) adminHandler(prefix string, full bool) http.Handler {
 				groupSet[g] = true
 			}
 		}
+		for _, rule := range s.Rules {
+			for _, g := range rule.Groups {
+				if g != "" {
+					groupSet[g] = true
+				}
+			}
+		}
 		groups := make([]string, 0, len(groupSet))
 		for g := range groupSet {
 			groups = append(groups, g)
 		}
 		sort.Strings(groups)
 
-		state := map[string]any{
+		rules := s.Rules
+		if rules == nil {
+			rules = []AccessRule{}
+		}
+
+		writeJSON(w, http.StatusOK, map[string]any{
 			"apps":          a.catalog(s),
+			"rules":         rules,
 			"users":         users,
 			"accounts":      accounts,
 			"passwordLogin": s.PasswordLogin,
 			"groups":        groups,
 			"adminGroup":    s.AdminGroup,
 			"sync":          map[string]any{"last": last, "error": errString(syncErr)},
-			"full":          full,
 			"themes":        allThemes(s),
 			"defaultTheme":  resolveTheme(s).ID,
-		}
-		if full {
-			state["settings"] = publicSettings(s)
-		}
-		writeJSON(w, http.StatusOK, state)
+			"settings":      publicSettings(s),
+		})
 	})
 
 	mux.HandleFunc("POST /api/sync", func(w http.ResponseWriter, r *http.Request) {
 		if err := a.routes.Sync(); err != nil {
 			writeError(w, http.StatusBadGateway, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/rules", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Rules []AccessRule `json:"rules"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		cleaned := make([]AccessRule, 0, len(req.Rules))
+		for _, rule := range req.Rules {
+			rule.Match = strings.TrimSpace(rule.Match)
+			if err := validateRulePattern(rule.Match); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return
+			}
+			rule.Groups = cleanList(rule.Groups)
+			rule.Folder = strings.TrimSpace(rule.Folder)
+			if len(rule.Folder) > maxFolderName {
+				rule.Folder = rule.Folder[:maxFolderName]
+			}
+			cleaned = append(cleaned, rule)
+		}
+		if err := a.cfg.Update(func(s *Settings) { s.Rules = cleaned }); err != nil {
+			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -588,14 +661,20 @@ func (a *App) adminHandler(prefix string, full bool) http.Handler {
 			return
 		}
 		o := req.Override
-		o.Name, o.Icon, o.URL = strings.TrimSpace(o.Name), strings.TrimSpace(o.Icon), strings.TrimSpace(o.URL)
+		o.Name = strings.TrimSpace(o.Name)
+		o.Icon = strings.TrimSpace(o.Icon)
+		o.URL = strings.TrimSpace(o.URL)
+		o.Folder = strings.TrimSpace(o.Folder)
+		if len(o.Folder) > maxFolderName {
+			o.Folder = o.Folder[:maxFolderName]
+		}
 		if o.URL != "" && !strings.HasPrefix(o.URL, "https://") && !strings.HasPrefix(o.URL, "http://") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "link must start with http:// or https://"})
 			return
 		}
 		o.Groups = cleanList(o.Groups)
 		err := a.cfg.Update(func(s *Settings) {
-			if o.Name == "" && o.Icon == "" && o.URL == "" && !o.Hidden && len(o.Groups) == 0 {
+			if o.Name == "" && o.Icon == "" && o.URL == "" && o.Folder == "" && !o.Hidden && len(o.Groups) == 0 {
 				delete(s.Apps, req.ID)
 			} else {
 				s.Apps[req.ID] = o
@@ -742,74 +821,71 @@ func (a *App) adminHandler(prefix string, full bool) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 
-	if full {
-		mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
-			var in Settings
-			if !readJSON(w, r, &in) {
-				return
-			}
-			if in.OIDC.Issuer != "" {
-				if err := validIssuer(strings.TrimSpace(in.OIDC.Issuer)); err != nil {
-					writeError(w, http.StatusBadRequest, err)
-					return
-				}
-			}
-			if in.PublicURL != "" {
-				if u, err := url.Parse(in.PublicURL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "public URL must look like https://home.example.com"})
-					return
-				}
-			}
-			err := a.cfg.Update(func(s *Settings) {
-				s.ListenAddr = firstNonEmpty(strings.TrimSpace(in.ListenAddr), s.ListenAddr)
-				s.PublicURL = strings.TrimRight(strings.TrimSpace(in.PublicURL), "/")
-				s.Title = firstNonEmpty(strings.TrimSpace(in.Title), "Home")
-				// Kept verbatim: OIDC compares issuers as exact strings, and some providers (Authentik) end theirs with "/"
-				s.OIDC.Issuer = strings.TrimSpace(in.OIDC.Issuer)
-				s.OIDC.ClientID = strings.TrimSpace(in.OIDC.ClientID)
-				if in.OIDC.ClientSecret != secretPlaceholder {
-					s.OIDC.ClientSecret = strings.TrimSpace(in.OIDC.ClientSecret)
-				}
-				if scopes := cleanList(in.OIDC.Scopes); len(scopes) > 0 {
-					s.OIDC.Scopes = scopes
-				}
-				s.OIDC.GroupsClaim = strings.TrimSpace(in.OIDC.GroupsClaim)
-				s.OIDC.ProviderName = strings.TrimSpace(in.OIDC.ProviderName)
-				s.AdminGroup = strings.TrimSpace(in.AdminGroup)
-				s.AllowedGroups = cleanList(in.AllowedGroups)
-				s.PasswordLogin = in.PasswordLogin
-				s.OpenInNewTab = in.OpenInNewTab
-			})
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err)
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-		})
-
-		mux.HandleFunc("POST /api/test-oidc", func(w http.ResponseWriter, r *http.Request) {
-			// Test the issuer typed into the form, falling back to the saved one
-			var in struct {
-				Issuer string `json:"issuer"`
-			}
-			if !readJSON(w, r, &in) {
-				return
-			}
-			s := a.cfg.Get()
-			if issuer := strings.TrimSpace(in.Issuer); issuer != "" {
-				s.OIDC.Issuer = issuer
-			}
-			if err := validIssuer(s.OIDC.Issuer); err != nil {
+	mux.HandleFunc("POST /api/settings", func(w http.ResponseWriter, r *http.Request) {
+		var in Settings
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if in.OIDC.Issuer != "" {
+			if err := validIssuer(strings.TrimSpace(in.OIDC.Issuer)); err != nil {
 				writeError(w, http.StatusBadRequest, err)
 				return
 			}
-			if _, err := oidc.NewProvider(r.Context(), s.OIDC.Issuer); err != nil {
-				writeError(w, http.StatusBadGateway, issuerHint(err))
+		}
+		if in.PublicURL != "" {
+			if u, err := url.Parse(in.PublicURL); err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "public URL must look like https://home.example.com"})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]string{"ok": "Discovery document and keys reachable"})
+		}
+		err := a.cfg.Update(func(s *Settings) {
+			s.PublicURL = strings.TrimRight(strings.TrimSpace(in.PublicURL), "/")
+			s.Title = firstNonEmpty(strings.TrimSpace(in.Title), "Home")
+			// Kept verbatim: OIDC compares issuers as exact strings, and some providers (Authentik) end theirs with "/"
+			s.OIDC.Issuer = strings.TrimSpace(in.OIDC.Issuer)
+			s.OIDC.ClientID = strings.TrimSpace(in.OIDC.ClientID)
+			if in.OIDC.ClientSecret != secretPlaceholder {
+				s.OIDC.ClientSecret = strings.TrimSpace(in.OIDC.ClientSecret)
+			}
+			if scopes := cleanList(in.OIDC.Scopes); len(scopes) > 0 {
+				s.OIDC.Scopes = scopes
+			}
+			s.OIDC.GroupsClaim = strings.TrimSpace(in.OIDC.GroupsClaim)
+			s.OIDC.ProviderName = strings.TrimSpace(in.OIDC.ProviderName)
+			s.AdminGroup = strings.TrimSpace(in.AdminGroup)
+			s.AllowedGroups = cleanList(in.AllowedGroups)
+			s.PasswordLogin = in.PasswordLogin
+			s.OpenInNewTab = in.OpenInNewTab
 		})
-	}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+
+	mux.HandleFunc("POST /api/test-oidc", func(w http.ResponseWriter, r *http.Request) {
+		// Test the issuer typed into the form, falling back to the saved one
+		var in struct {
+			Issuer string `json:"issuer"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		s := a.cfg.Get()
+		if issuer := strings.TrimSpace(in.Issuer); issuer != "" {
+			s.OIDC.Issuer = issuer
+		}
+		if err := validIssuer(s.OIDC.Issuer); err != nil {
+			writeError(w, http.StatusBadRequest, err)
+			return
+		}
+		if _, err := oidc.NewProvider(r.Context(), s.OIDC.Issuer); err != nil {
+			writeError(w, http.StatusBadGateway, issuerHint(err))
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"ok": "Discovery document and keys reachable"})
+	})
 
 	return http.StripPrefix(prefix, mux)
 }
@@ -846,9 +922,8 @@ func publicSettings(s Settings) map[string]any {
 		secret = secretPlaceholder
 	}
 	return map[string]any{
-		"listen_addr": s.ListenAddr,
-		"public_url":  s.PublicURL,
-		"title":       s.Title,
+		"public_url": s.PublicURL,
+		"title":      s.Title,
 		"oidc": map[string]any{
 			"issuer":        s.OIDC.Issuer,
 			"client_id":     s.OIDC.ClientID,

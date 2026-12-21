@@ -6,10 +6,6 @@
   "force-tag-creation": true,
   "include-component-in-tag": false,
   "packages": {
-    ".": {
-      "extra-files": [
-        "main.go"
-      ]
-    }
+    ".": {}
   }
 }

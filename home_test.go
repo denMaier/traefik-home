@@ -43,10 +43,10 @@ func TestReconcileFolders(t *testing.T) {
 	}
 }
 
-func TestDefaultLayoutGroupsByTag(t *testing.T) {
+func TestDefaultLayoutGroupsByFolder(t *testing.T) {
 	apps := []HomeApp{
-		{ID: "sonarr", Tags: []string{"Media"}}, {ID: "radarr", Tags: []string{"Media"}},
-		{ID: "lonely", Tags: []string{"Solo"}}, {ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"},
+		{ID: "sonarr", Folder: "Media"}, {ID: "radarr", Folder: "Media"},
+		{ID: "lonely", Folder: "Solo"}, {ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "d"}, {ID: "e"},
 	}
 	got := reconcile(nil, apps)
 	if f, ok := got.Folders["f_media"]; !ok || !reflect.DeepEqual(f.Apps, []string{"sonarr", "radarr"}) || f.Name != "Media" {
@@ -134,16 +134,27 @@ func TestIsLinkableDomain(t *testing.T) {
 	}
 }
 
-func TestVisibleApps(t *testing.T) {
-	s := Settings{AdminGroup: "admins", Apps: map[string]AppOverride{
-		"secret.example.com": {Groups: []string{"ops"}},
-		"gone.example.com":   {Hidden: true},
-	}}
+func TestVisibleAppsAndAccessRules(t *testing.T) {
+	s := Settings{
+		AdminGroup: "admins",
+		Rules: []AccessRule{
+			{Match: "*.mngt.example.com", Groups: []string{"admins"}, Folder: "Admin"},
+			{Match: "router:*-hidden*", Hidden: true},
+			{Match: "*.media.example.com", Groups: []string{"media"}, Folder: "Media"},
+		},
+		Apps: map[string]AppOverride{
+			"secret.example.com": {Groups: []string{"ops"}},
+			"gone.example.com":   {Hidden: true},
+		},
+	}
 	a := &App{routes: &RouteSource{routes: []Route{
-		{Domain: "open.example.com"}, {Domain: "secret.example.com"}, {Domain: "gone.example.com"}, {Domain: "off.example.com", Disabled: true},
-		{Domain: "tagged.example.com", Tags: []string{"home:media", "streaming"}},
-		{Domain: "stash.example.com", Tags: []string{"Home:hidden"}},
-		{Domain: "admin.example.com", Tags: []string{"home:admin"}},
+		{Domain: "open.example.com", Router: "open@file"},
+		{Domain: "secret.example.com", Router: "secret@file"},
+		{Domain: "gone.example.com", Router: "gone@file"},
+		{Domain: "off.example.com", Router: "off@file", Disabled: true},
+		{Domain: "jellyfin.media.example.com", Router: "jellyfin-media@plugin-traefik-provider"},
+		{Domain: "stash.example.com", Router: "stash-hidden@file"},
+		{Domain: "proxmox.mngt.example.com", Router: "proxmox@file"},
 	}}}
 	ids := func(apps []HomeApp) (out []string) {
 		for _, x := range apps {
@@ -157,11 +168,49 @@ func TestVisibleApps(t *testing.T) {
 	if got := ids(a.visibleApps(s, User{Groups: []string{"ops"}})); len(got) != 2 {
 		t.Errorf("ops sees %v", got)
 	}
-	if got := ids(a.visibleApps(s, User{Groups: []string{"media"}})); !reflect.DeepEqual(got, []string{"open.example.com", "tagged.example.com"}) {
+	if got := ids(a.visibleApps(s, User{Groups: []string{"media"}})); !reflect.DeepEqual(got, []string{"jellyfin.media.example.com", "open.example.com"}) {
 		t.Errorf("media sees %v", got)
 	}
-	if got := ids(a.visibleApps(s, User{Groups: []string{"admins"}})); len(got) != 4 {
-		t.Errorf("admin sees %v", got)
+	adminApps := a.visibleApps(s, User{Groups: []string{"admins"}})
+	if len(adminApps) != 4 {
+		t.Errorf("admin sees %v", ids(adminApps))
+	}
+	var proxmoxFolder string
+	for _, app := range adminApps {
+		if app.ID == "proxmox.mngt.example.com" {
+			proxmoxFolder = app.Folder
+		}
+	}
+	if proxmoxFolder != "Admin" {
+		t.Errorf("proxmox folder = %q, want Admin", proxmoxFolder)
+	}
+}
+
+func TestRulesAPIValidationAndSave(t *testing.T) {
+	dir := t.TempDir()
+	cfg, err := LoadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users, _ := LoadUserStore(dir)
+	accounts, _ := LoadAccountStore(dir)
+	a := &App{cfg: cfg, users: users, accounts: accounts, auth: NewAuthenticator(cfg), routes: &RouteSource{}}
+	admin := a.adminHandler("/settings")
+
+	w := httptest.NewRecorder()
+	admin.ServeHTTP(w, httptest.NewRequest("POST", "/settings/api/rules", strings.NewReader(`{"rules":[{"match":"[bad"}]}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid glob, got %d %s", w.Code, w.Body)
+	}
+
+	w = httptest.NewRecorder()
+	admin.ServeHTTP(w, httptest.NewRequest("POST", "/settings/api/rules", strings.NewReader(`{"rules":[{"match":"*.mngt.example.com","groups":["home_admins"],"folder":"Admin"}]}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("save rules: %d %s", w.Code, w.Body)
+	}
+	got := cfg.Get().Rules
+	if len(got) != 1 || got[0].Match != "*.mngt.example.com" || got[0].Folder != "Admin" {
+		t.Fatalf("saved rules = %+v", got)
 	}
 }
 
@@ -180,7 +229,7 @@ func TestOpenInNewTabSetting(t *testing.T) {
 	users.Upsert(User{Sub: localSub("alex"), Name: "alex"})
 	home := http.NewServeMux()
 	a.RegisterHomepage(home)
-	admin := a.adminHandler("/ui", true)
+	admin := a.adminHandler("/settings")
 
 	newTab := func() bool {
 		tok, _ := sign(cfg.Get().SessionSecret, sessionData{Sub: localSub("alex"), Expires: time.Now().Add(sessionTTL).Unix()})
@@ -201,7 +250,7 @@ func TestOpenInNewTabSetting(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	admin.ServeHTTP(w, httptest.NewRequest("POST", "/ui/api/settings", strings.NewReader(`{"password_login":true,"open_in_new_tab":true}`)))
+	admin.ServeHTTP(w, httptest.NewRequest("POST", "/settings/api/settings", strings.NewReader(`{"password_login":true,"open_in_new_tab":true}`)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("save settings: %d %s", w.Code, w.Body)
 	}

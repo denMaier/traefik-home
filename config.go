@@ -20,28 +20,39 @@ type OIDCSettings struct {
 	ProviderName string   `json:"provider_name"` // shown on the lock screen, e.g. "Pocket ID"
 }
 
-// AppOverride lets an admin adjust how a proxy rule is shown on the homepage
+// AccessRule applies default visibility, group access, or a starter folder to
+// discovered routes whose domain (or "router:<glob>" Traefik router name) matches.
+type AccessRule struct {
+	Match  string   `json:"match"`
+	Hidden bool     `json:"hidden,omitempty"`
+	Groups []string `json:"groups,omitempty"`
+	Folder string   `json:"folder,omitempty"`
+}
+
+// AppOverride lets an admin adjust how a route is shown on the homepage
 type AppOverride struct {
 	Name   string   `json:"name,omitempty"`
 	Icon   string   `json:"icon,omitempty"`   // URL or dashboard-icons slug
 	URL    string   `json:"url,omitempty"`    // replaces https://<domain>
+	Folder string   `json:"folder,omitempty"` // starter folder for first-time users
 	Hidden bool     `json:"hidden,omitempty"` // never shown to anyone
 	Groups []string `json:"groups,omitempty"` // empty = every signed-in user
 }
 
 type Settings struct {
-	ListenAddr    string                 `json:"listen_addr"` // homepage listener, needs restart
+	ListenAddr    string                 `json:"listen_addr"` // fallback listen address if LISTEN_ADDR/-listen is unset
 	PublicURL     string                 `json:"public_url"`  // https://home.example.com, used for the OIDC callback
 	Title         string                 `json:"title"`
 	OIDC          OIDCSettings           `json:"oidc"`
-	AdminGroup    string                 `json:"admin_group"`     // members can manage apps and users from the homepage
+	AdminGroup    string                 `json:"admin_group"`     // members can manage apps, rules and users from /settings/
 	AllowedGroups []string               `json:"allowed_groups"`  // empty = anyone the identity provider lets through
 	PasswordLogin bool                   `json:"password_login"`  // allow local accounts (accounts.json)
 	OpenInNewTab  bool                   `json:"open_in_new_tab"` // apps open in a new browser tab instead of replacing the homepage
 	SessionSecret string                 `json:"session_secret"`
-	Apps          map[string]AppOverride `json:"apps"`          // keyed by the rule's matching domain
-	Themes        []Theme                `json:"themes"`        // custom themes, built-ins live in themes.go
-	DefaultTheme  string                 `json:"default_theme"` // for the lock screen and new users
+	Rules         []AccessRule           `json:"rules,omitempty"` // pattern-based defaults by domain or router name
+	Apps          map[string]AppOverride `json:"apps"`            // keyed by the route's primary domain
+	Themes        []Theme                `json:"themes"`          // custom themes, built-ins live in themes.go
+	DefaultTheme  string                 `json:"default_theme"`   // for the lock screen and new users
 }
 
 // PasswordReady reports whether local accounts may sign in
@@ -105,7 +116,15 @@ func (c *Config) Get() Settings {
 	s := c.settings
 	s.Apps = make(map[string]AppOverride, len(c.settings.Apps))
 	for k, v := range c.settings.Apps {
+		v.Groups = append([]string(nil), v.Groups...)
 		s.Apps[k] = v
+	}
+	if len(c.settings.Rules) > 0 {
+		s.Rules = make([]AccessRule, len(c.settings.Rules))
+		for i, r := range c.settings.Rules {
+			r.Groups = append([]string(nil), r.Groups...)
+			s.Rules[i] = r
+		}
 	}
 	s.Themes = append([]Theme(nil), c.settings.Themes...)
 	return s

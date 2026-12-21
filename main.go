@@ -3,69 +3,45 @@ package main
 import (
 	"context"
 	"embed"
-	"fmt"
+	"flag"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
-
-	plugin "zoraxyhome/mod/zoraxy_plugin"
-)
-
-const (
-	PLUGIN_ID = "io.github.denmaier.zoraxy.home"
-	UI_PATH   = "/ui"
-	DATA_DIR  = "./data"
 )
 
 //go:embed web
 var webFS embed.FS
 
 func main() {
-	runtimeCfg, err := plugin.ServeAndRecvSpec(&plugin.IntroSpect{
-		ID:            PLUGIN_ID,
-		Name:          "Home",
-		Author:        "Denis Maier",
-		AuthorContact: "https://github.com/denMaier",
-		Description:   "Turns your active HTTP proxy rules into a phone-style homepage with OIDC sign-in (Pocket ID, Authentik, Keycloak, …), per-user layouts, folders and themes",
-		URL:           "https://github.com/denMaier/zoraxy-home",
-		Type:          plugin.PluginType_Utilities,
-		VersionMajor:  0, // x-release-please-major
-		VersionMinor:  3, // x-release-please-minor
-		VersionPatch:  8, // x-release-please-patch
+	dataDir := flag.String("data", envOr("DATA_DIR", "./data"), "directory for config.json, users.json and accounts.json")
+	listenAddr := flag.String("listen", os.Getenv("LISTEN_ADDR"), "HTTP listen address (overrides config.json)")
+	traefikAPI := flag.String("traefik-api", envOr("TRAEFIK_API_URL", "http://127.0.0.1:8080"), "Traefik API base URL")
+	syncInterval := flag.Duration("sync-interval", envDuration("SYNC_INTERVAL", 30*time.Second), "Traefik router polling interval")
+	flag.Parse()
 
-		UIPath: UI_PATH,
-
-		PermittedAPIEndpoints: []plugin.PermittedAPIEndpoint{
-			{
-				Method:   http.MethodGet,
-				Endpoint: "/plugin/api/proxy/list",
-				Reason:   "Reads the HTTP proxy rules that are shown as apps on the homepage",
-			},
-		},
-	})
-	if err != nil {
-		fmt.Println("Error receiving configure spec:", err)
-		os.Exit(1)
-	}
-
-	cfg, err := LoadConfig(DATA_DIR)
+	cfg, err := LoadConfig(*dataDir)
 	if err != nil {
 		log.Fatalf("[home] loading config: %v", err)
 	}
-	users, err := LoadUserStore(DATA_DIR)
+	if err := seedConfigFromEnv(cfg); err != nil {
+		log.Fatalf("[home] seeding config from env: %v", err)
+	}
+
+	users, err := LoadUserStore(*dataDir)
 	if err != nil {
 		log.Fatalf("[home] loading users: %v", err)
 	}
-	accounts, err := LoadAccountStore(DATA_DIR)
+	accounts, err := LoadAccountStore(*dataDir)
 	if err != nil {
 		log.Fatalf("[home] loading accounts: %v", err)
 	}
 
-	routes := NewRouteSource(runtimeCfg.ZoraxyPort, runtimeCfg.APIKey)
-	go routes.Run(30 * time.Second)
+	routes := NewRouteSource(*traefikAPI)
+	go routes.Run(*syncInterval)
 
 	app := &App{
 		cfg:       cfg,
@@ -77,49 +53,80 @@ func main() {
 		userLimit: newLimiter(5, 15*time.Minute),
 	}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-
-	// Plugin UI (served inside the Zoraxy admin panel)
-	uiMux := http.NewServeMux()
-	app.RegisterPluginUI(uiMux)
-	// Zoraxy asks plugins to stop gracefully via GET {UIPath}/term
-	uiMux.HandleFunc(UI_PATH+"/term", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		select {
-		case sig <- syscall.SIGTERM:
-		default:
-		}
-	})
-	pluginSrv := &http.Server{
-		Addr:    fmt.Sprintf("127.0.0.1:%d", runtimeCfg.Port),
-		Handler: uiMux,
-	}
-	go func() {
-		log.Printf("[home] plugin UI on %s", pluginSrv.Addr)
-		if err := pluginSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("[home] plugin UI: %v", err)
-		}
-	}()
-
-	// Public homepage, put behind a Zoraxy HTTP proxy rule
+	addr := firstNonEmpty(strings.TrimSpace(*listenAddr), cfg.Get().ListenAddr, "127.0.0.1:8099")
 	homeMux := http.NewServeMux()
 	app.RegisterHomepage(homeMux)
 	homeSrv := &http.Server{
-		Addr:              cfg.Get().ListenAddr,
+		Addr:              addr,
 		Handler:           securityHeaders(homeMux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+
 	go func() {
-		log.Printf("[home] homepage on %s", homeSrv.Addr)
+		log.Printf("[home] listening on %s (traefik API: %s)", homeSrv.Addr, *traefikAPI)
 		if err := homeSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("[home] homepage listener failed: %v", err)
+			log.Fatalf("[home] server failed: %v", err)
 		}
 	}()
 
 	<-sig
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	homeSrv.Shutdown(ctx)
-	pluginSrv.Shutdown(ctx)
+}
+
+func envOr(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envDuration(key string, fallback time.Duration) time.Duration {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return fallback
+}
+
+// seedConfigFromEnv populates empty bootstrap fields on first run without
+// overwriting existing settings persisted in config.json.
+func seedConfigFromEnv(cfg *Config) error {
+	s := cfg.Get()
+	pub := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/")
+	issuer := strings.TrimSpace(os.Getenv("OIDC_ISSUER"))
+	clientID := strings.TrimSpace(os.Getenv("OIDC_CLIENT_ID"))
+	clientSecret := strings.TrimSpace(os.Getenv("OIDC_CLIENT_SECRET"))
+	adminGroup := strings.TrimSpace(os.Getenv("ADMIN_GROUP"))
+
+	need := (s.PublicURL == "" && pub != "") ||
+		(s.OIDC.Issuer == "" && issuer != "") ||
+		(s.OIDC.ClientID == "" && clientID != "") ||
+		(s.OIDC.ClientSecret == "" && clientSecret != "") ||
+		(adminGroup != "" && s.AdminGroup == "home_admins" && !s.OIDCReady())
+	if !need {
+		return nil
+	}
+	return cfg.Update(func(s *Settings) {
+		if s.PublicURL == "" && pub != "" {
+			s.PublicURL = pub
+		}
+		if s.OIDC.Issuer == "" && issuer != "" {
+			s.OIDC.Issuer = issuer
+		}
+		if s.OIDC.ClientID == "" && clientID != "" {
+			s.OIDC.ClientID = clientID
+		}
+		if s.OIDC.ClientSecret == "" && clientSecret != "" {
+			s.OIDC.ClientSecret = clientSecret
+		}
+		if adminGroup != "" && s.AdminGroup == "home_admins" {
+			s.AdminGroup = adminGroup
+		}
+	})
 }

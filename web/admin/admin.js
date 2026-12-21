@@ -1,7 +1,6 @@
 'use strict';
 
-/* Admin page, served both inside Zoraxy (full) and at /settings/ for the admin group.
-   All URLs are relative so it works under either prefix. */
+/* Admin settings page at /settings/ for members of the admin group. */
 
 const ICON_CDN = 'https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons';
 const $ = (id) => document.getElementById(id);
@@ -14,16 +13,13 @@ const el = (tag, cls, text) => {
 
 let state = null;
 
-// Zoraxy embeds plugin pages in an iframe sandboxed without allow-forms and
-// allow-modals, so this page uses no <form> submission and no confirm().
 const fields = (root) => Object.fromEntries([...root.querySelectorAll('[name]')].map((n) => [n.name, n]));
 let editing = null; // app being edited
+let editingRule = null; // { index, groups } while the rule editor is open
 let editingAccount = null; // { create, username, groups } while the account editor is open
 
 async function api(path, body) {
-  const headers = { 'X-Requested-With': 'zoraxy-home' };
-  const csrf = document.querySelector('meta[name="zoraxy.csrf.Token"]')?.content;
-  if (csrf) headers['X-CSRF-Token'] = csrf;
+  const headers = { 'X-Requested-With': 'traefik-home' };
   const opts = { credentials: 'same-origin', headers };
   if (body !== undefined) {
     opts.method = 'POST';
@@ -109,11 +105,117 @@ function renderSync() {
   const { last, error } = state.sync;
   const count = state.apps.length;
   if (error) {
-    line.textContent = `Could not read Zoraxy routes: ${error}`;
+    line.textContent = `Could not read Traefik routes: ${error}`;
     line.classList.add('error');
   } else {
-    line.textContent = `${count} app${count === 1 ? '' : 's'} from Zoraxy · synced ${ago(last)}`;
+    line.textContent = `${count} app${count === 1 ? '' : 's'} from Traefik · synced ${ago(last)}`;
     line.classList.remove('error');
+  }
+}
+
+function renderRules() {
+  const list = $('rule-list');
+  const rules = state.rules || [];
+  if (!rules.length) {
+    list.replaceChildren(el('li', 'empty', 'No access rules yet. Add one to match domains like *.mngt.example.com or router names.'));
+    return;
+  }
+  list.replaceChildren(...rules.map((r, idx) => {
+    const li = el('li', 'item');
+    li.tabIndex = 0;
+    const main = el('div', 'item-main');
+    const subParts = [];
+    if (r.folder) subParts.push(`Folder: ${r.folder}`);
+    if (r.groups?.length) subParts.push(`Groups: ${r.groups.join(', ')}`);
+    if (!subParts.length && !r.hidden) subParts.push('No restrictions');
+    main.append(el('div', 'item-title', r.match), el('div', 'item-sub', subParts.join(' · ')));
+    const side = el('div', 'item-side');
+    if (r.hidden) side.append(el('span', 'badge warn', 'Hidden'));
+    else if (r.groups?.length) side.append(el('span', 'badge', r.groups.join(', ')));
+    side.append(el('span', 'chevron', '›'));
+    li.append(main, side);
+    li.addEventListener('click', () => openRuleEditor(idx));
+    li.addEventListener('keydown', (e) => e.key === 'Enter' && openRuleEditor(idx));
+    return li;
+  }));
+}
+
+function openRuleEditor(idx) {
+  const rules = state.rules || [];
+  const create = idx == null;
+  const r = create ? {} : rules[idx];
+  editingRule = { index: create ? -1 : idx, groups: new Set(r.groups || []) };
+  const f = fields($('rule-form'));
+  f.match.value = r.match || '';
+  f.folder.value = r.folder || '';
+  f.hidden.checked = !!r.hidden;
+  f.groups_extra.value = '';
+  $('rule-title').textContent = create ? 'New rule' : r.match;
+  const del = $('rule-delete');
+  del.hidden = create;
+  delete del.dataset.armed;
+  del.textContent = 'Delete rule';
+
+  const known = new Set([...state.groups, ...editingRule.groups]);
+  if (state.adminGroup) known.add(state.adminGroup);
+  const chips = $('rule-chips');
+  chips.replaceChildren(...[...known].sort().map((g) => {
+    const c = el('button', 'chip', g);
+    c.type = 'button';
+    c.setAttribute('aria-pressed', String(editingRule.groups.has(g)));
+    c.addEventListener('click', () => {
+      editingRule.groups.has(g) ? editingRule.groups.delete(g) : editingRule.groups.add(g);
+      c.setAttribute('aria-pressed', String(editingRule.groups.has(g)));
+    });
+    return c;
+  }));
+  $('rule-editor').showModal();
+  f.match.focus();
+}
+
+async function saveRule() {
+  if (!editingRule) return;
+  const f = fields($('rule-form'));
+  const extra = f.groups_extra.value.split(',').map((g) => g.trim()).filter(Boolean);
+  const rule = {
+    match: f.match.value.trim(),
+    folder: f.folder.value.trim(),
+    hidden: f.hidden.checked,
+    groups: [...new Set([...editingRule.groups, ...extra])],
+  };
+  const next = [...(state.rules || [])];
+  if (editingRule.index < 0) next.push(rule);
+  else next[editingRule.index] = rule;
+  try {
+    await api('api/rules', { rules: next });
+    $('rule-editor').close();
+    toast(editingRule.index < 0 ? 'Rule added' : 'Rule saved');
+    await load();
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+async function deleteRule() {
+  const del = $('rule-delete');
+  if (!editingRule || editingRule.index < 0) return;
+  if (!del.dataset.armed) {
+    del.dataset.armed = '1';
+    del.textContent = 'Tap again to delete';
+    setTimeout(() => {
+      delete del.dataset.armed;
+      del.textContent = 'Delete rule';
+    }, 4000);
+    return;
+  }
+  const next = (state.rules || []).filter((_, i) => i !== editingRule.index);
+  try {
+    await api('api/rules', { rules: next });
+    $('rule-editor').close();
+    toast('Rule deleted');
+    await load();
+  } catch (e) {
+    toast(e.message, true);
   }
 }
 
@@ -122,7 +224,7 @@ function renderApps() {
   const list = $('app-list');
   const apps = state.apps.filter((a) => !q || a.name.toLowerCase().includes(q) || a.id.includes(q));
   if (!apps.length) {
-    list.replaceChildren(el('li', 'empty', state.apps.length ? 'No matching apps.' : 'No enabled HTTP proxy rules found yet.'));
+    list.replaceChildren(el('li', 'empty', state.apps.length ? 'No matching apps.' : 'No enabled Traefik HTTP routers found yet.'));
     return;
   }
   list.replaceChildren(...apps.map((a) => {
@@ -210,7 +312,6 @@ function renderSettings() {
   const s = state.settings;
   f.public_url.value = s.public_url || '';
   f.title.value = s.title || '';
-  f.listen_addr.value = s.listen_addr || '';
   f.issuer.value = s.oidc.issuer || '';
   f.client_id.value = s.oidc.client_id || '';
   f.client_secret.value = s.oidc.client_secret || '';
@@ -227,6 +328,7 @@ function renderSettings() {
 async function load() {
   state = await api('api/state');
   renderSync();
+  renderRules();
   renderApps();
   renderThemes();
   renderAccounts();
@@ -258,9 +360,7 @@ function renderAccounts() {
     ? accounts.length
       ? 'These people sign in on the lock screen with their username and password.'
       : 'Password sign-in is on, but the lock screen only offers it once an account exists.'
-    : state.full
-      ? 'Password sign-in is off. Turn it on under Sign-in above.'
-      : 'Password sign-in is off. Turn it on in Zoraxy → Plugins → Home.';
+    : 'Password sign-in is off. Turn it on under Sign-in above.';
 }
 
 function openAccountEditor(acc) {
@@ -542,11 +642,15 @@ function openEditor(app) {
   f.icon.placeholder = editing.defaultIcon;
   f.url.value = o.url || '';
   f.url.placeholder = `https://${app.id}`;
+  f.folder.value = o.folder || '';
+  f.folder.placeholder = app.rule_folder ? `${app.rule_folder} (from rule)` : 'Optional';
   f.visible.checked = !o.hidden;
-  $('editor-tag-hidden').hidden = !app.hidden || o.hidden;
-  const tagGroups = (app.groups || []).filter((g) => !editing.groups.has(g));
-  $('editor-tag-groups').hidden = !tagGroups.length;
-  $('editor-tag-groups').textContent = `Also limited to ${tagGroups.join(', ')} by the rule's home: tags.`;
+  const matched = (app.matched_rules || []).join(', ');
+  $('editor-rule-hidden').hidden = !app.rule_hidden || o.hidden;
+  $('editor-rule-hidden').textContent = `Hidden by access rule (${matched}).`;
+  const ruleGroups = (app.rule_groups || []).filter((g) => !editing.groups.has(g));
+  $('editor-rule-groups').hidden = !ruleGroups.length;
+  $('editor-rule-groups').textContent = `Also limited to ${ruleGroups.join(', ')} by access rule (${matched}).`;
   $('editor-title').textContent = app.name;
   $('editor-domain').textContent = app.id;
 
@@ -586,6 +690,7 @@ async function saveEditor(action) {
     name: f.name.value.trim(),
     icon: f.icon.value.trim(),
     url: f.url.value.trim(),
+    folder: f.folder.value.trim(),
     hidden: !f.visible.checked,
     groups: [...new Set([...editing.groups, ...extra])],
   };
@@ -612,6 +717,17 @@ function wire() {
     if (e.key === 'Enter' && e.target.matches('input:not([type="checkbox"])')) {
       e.preventDefault();
       saveEditor('save');
+    }
+  });
+  $('new-rule').addEventListener('click', () => openRuleEditor(null));
+  $('rule-cancel').addEventListener('click', () => $('rule-editor').close());
+  $('rule-save').addEventListener('click', saveRule);
+  $('rule-delete').addEventListener('click', deleteRule);
+  $('rule-editor').addEventListener('close', () => (editingRule = null));
+  $('rule-form').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('input:not([type="checkbox"])')) {
+      e.preventDefault();
+      saveRule();
     }
   });
   $('new-theme').addEventListener('click', () => openThemeEditor(null));
@@ -650,7 +766,6 @@ function wire() {
       await api('api/settings', {
         public_url: form.public_url.value.trim(),
         title: form.title.value.trim(),
-        listen_addr: form.listen_addr.value.trim(),
         oidc: {
           issuer: form.issuer.value.trim(),
           client_id: form.client_id.value.trim(),

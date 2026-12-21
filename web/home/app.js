@@ -1,6 +1,6 @@
 'use strict';
 
-/* Home — client for the Zoraxy Home plugin.
+/* Home — client for traefik-home.
    Lock screen -> OIDC or password sign-in -> paged icon grid with folders, a dock, search,
    jiggle-mode editing and server-defined themes. */
 
@@ -45,7 +45,7 @@ async function api(path, body) {
   if (body !== undefined) {
     opts.method = 'POST';
     opts.headers['Content-Type'] = 'application/json';
-    opts.headers['X-Requested-With'] = 'zoraxy-home';
+    opts.headers['X-Requested-With'] = 'traefik-home';
     opts.body = JSON.stringify(body);
   }
   const res = await fetch(path, opts);
@@ -280,7 +280,7 @@ function render() {
     page.dataset.page = p;
     ids.forEach((id) => page.append(itemEl(id, n++)));
     if (!state.apps.size && p === 0) {
-      page.append(el('p', 'empty', 'No apps yet. Every enabled HTTP proxy rule in Zoraxy that you are allowed to see shows up here automatically.'));
+      page.append(el('p', 'empty', 'No apps yet. Every enabled Traefik HTTP router that you are allowed to see shows up here automatically.'));
     }
     frag.append(page);
   });
@@ -411,7 +411,7 @@ function showLock(info) {
   $('unlock-sub').textContent = info.password && !info.oidc ? 'with your password' : 'with ' + (info.provider || 'single sign-on');
   if (info.configured === false) {
     unlock.setAttribute('aria-disabled', 'true');
-    $('lock-note').textContent = 'Sign-in is not set up yet. Open Zoraxy → Plugins → Home and set up sign-in.';
+    $('lock-note').textContent = 'Sign-in is not set up yet. Configure PUBLIC_URL and OIDC_* environment variables or edit data/config.json.';
   } else {
     unlock.removeAttribute('aria-disabled');
     $('lock-note').textContent = '';

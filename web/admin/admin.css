@@ -26,7 +26,6 @@
 
 * { box-sizing: border-box; }
 body { margin: 0; font: 16px/1.35 var(--font); background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
-body.embedded { font-size: 15px; }
 .wrap { max-width: 760px; margin: 0 auto; padding: 18px 16px 60px; }
 a { color: var(--accent); }
 code { font: 13px ui-monospace, "SF Mono", Menlo, monospace; }
