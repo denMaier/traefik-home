@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/denMaier/traefik-home/compare/v0.2.0...v0.2.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **container:** lowercase GHCR tag and run minimal scratch image as non-root ([85b936c](https://github.com/denMaier/traefik-home/commit/85b936c8c2fab007e21196bc9969f75639f51614))
+
 ## [0.2.0](https://github.com/denMaier/traefik-home/compare/v0.1.0...v0.2.0) (2026-12-21)
 
 
