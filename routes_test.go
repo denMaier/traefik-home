@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	homecore "github.com/denMaier/home-core"
 )
 
 func TestExtractHosts(t *testing.T) {
@@ -43,7 +45,7 @@ func TestParseTraefikRouters(t *testing.T) {
 	}
 
 	got := parseTraefikRouters(in)
-	want := []Route{
+	want := []homecore.Route{
 		{
 			Domain:   "jellyfin.example.com",
 			Aliases:  []string{"media.example.com"},
@@ -85,7 +87,7 @@ func TestRouteSourcePagination(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	src := NewRouteSource(srv.URL)
+	src := NewTraefikRouteSource(srv.URL)
 	if err := src.Sync(); err != nil {
 		t.Fatalf("Sync: %v", err)
 	}

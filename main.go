@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"embed"
 	"flag"
 	"log"
 	"net/http"
@@ -11,10 +10,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
-)
 
-//go:embed web
-var webFS embed.FS
+	homecore "github.com/denMaier/home-core"
+)
 
 func main() {
 	dataDir := flag.String("data", envOr("DATA_DIR", "./data"), "directory for config.json, users.json and accounts.json")
@@ -23,42 +21,35 @@ func main() {
 	syncInterval := flag.Duration("sync-interval", envDuration("SYNC_INTERVAL", 30*time.Second), "Traefik router polling interval")
 	flag.Parse()
 
-	cfg, err := LoadConfig(*dataDir)
+	routes := NewTraefikRouteSource(*traefikAPI)
+	app, err := homecore.NewApp(*dataDir, routes, homecore.Options{
+		ProxyName:    "Traefik",
+		HeaderToken:  "traefik-home",
+		CookiePrefix: "th",
+		SetupHint:    "Sign-in is not set up yet. Configure PUBLIC_URL and OIDC_* environment variables or edit data/config.json.",
+	})
 	if err != nil {
-		log.Fatalf("[home] loading config: %v", err)
+		log.Fatalf("[home] %v", err)
 	}
-	if err := seedConfigFromEnv(cfg); err != nil {
+	if err := seedConfigFromEnv(app.Config()); err != nil {
 		log.Fatalf("[home] seeding config from env: %v", err)
 	}
 
-	users, err := LoadUserStore(*dataDir)
-	if err != nil {
-		log.Fatalf("[home] loading users: %v", err)
-	}
-	accounts, err := LoadAccountStore(*dataDir)
-	if err != nil {
-		log.Fatalf("[home] loading accounts: %v", err)
-	}
-
-	routes := NewRouteSource(*traefikAPI)
 	go routes.Run(*syncInterval)
 
-	app := &App{
-		cfg:       cfg,
-		users:     users,
-		accounts:  accounts,
-		routes:    routes,
-		auth:      NewAuthenticator(cfg),
-		ipLimit:   newLimiter(10, 15*time.Minute),
-		userLimit: newLimiter(5, 15*time.Minute),
+	addr := strings.TrimSpace(*listenAddr)
+	if addr == "" {
+		addr = app.Config().Get().ListenAddr
+	}
+	if addr == "" {
+		addr = "127.0.0.1:8099"
 	}
 
-	addr := firstNonEmpty(strings.TrimSpace(*listenAddr), cfg.Get().ListenAddr, "127.0.0.1:8099")
 	homeMux := http.NewServeMux()
 	app.RegisterHomepage(homeMux)
 	homeSrv := &http.Server{
 		Addr:              addr,
-		Handler:           securityHeaders(homeMux),
+		Handler:           homecore.SecurityHeaders(homeMux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -96,7 +87,7 @@ func envDuration(key string, fallback time.Duration) time.Duration {
 
 // seedConfigFromEnv populates empty bootstrap fields on first run without
 // overwriting existing settings persisted in config.json.
-func seedConfigFromEnv(cfg *Config) error {
+func seedConfigFromEnv(cfg *homecore.Config) error {
 	s := cfg.Get()
 	pub := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/")
 	issuer := strings.TrimSpace(os.Getenv("OIDC_ISSUER"))
@@ -112,7 +103,7 @@ func seedConfigFromEnv(cfg *Config) error {
 	if !need {
 		return nil
 	}
-	return cfg.Update(func(s *Settings) {
+	return cfg.Update(func(s *homecore.Settings) {
 		if s.PublicURL == "" && pub != "" {
 			s.PublicURL = pub
 		}

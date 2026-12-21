@@ -4,24 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-)
 
-// Route is the subset of a Traefik HTTP router the homepage cares about
-type Route struct {
-	Domain   string   `json:"domain"`
-	Aliases  []string `json:"aliases,omitempty"`
-	Upstream string   `json:"upstream,omitempty"`
-	Router   string   `json:"router,omitempty"`
-	Provider string   `json:"provider,omitempty"`
-	Disabled bool     `json:"disabled,omitempty"`
-}
+	homecore "github.com/denMaier/home-core"
+)
 
 // traefikRouter mirrors the fields read from /api/http/routers
 type traefikRouter struct {
@@ -34,25 +25,25 @@ type traefikRouter struct {
 	TLS         any      `json:"tls"`
 }
 
-type RouteSource struct {
+type TraefikRouteSource struct {
 	apiURL string
 	client *http.Client
 
 	mu       sync.RWMutex
-	routes   []Route
+	routes   []homecore.Route
 	lastSync time.Time
 	lastErr  error
 }
 
-func NewRouteSource(apiURL string) *RouteSource {
-	return &RouteSource{
+func NewTraefikRouteSource(apiURL string) *TraefikRouteSource {
+	return &TraefikRouteSource{
 		apiURL: strings.TrimRight(strings.TrimSpace(apiURL), "/"),
 		client: &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
 // Run polls Traefik until the process exits
-func (s *RouteSource) Run(interval time.Duration) {
+func (s *TraefikRouteSource) Run(interval time.Duration) {
 	if interval <= 0 {
 		interval = 30 * time.Second
 	}
@@ -64,7 +55,7 @@ func (s *RouteSource) Run(interval time.Duration) {
 	}
 }
 
-func (s *RouteSource) Sync() error {
+func (s *TraefikRouteSource) Sync() error {
 	routes, err := s.fetch()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -77,7 +68,7 @@ func (s *RouteSource) Sync() error {
 	return nil
 }
 
-func (s *RouteSource) fetch() ([]Route, error) {
+func (s *TraefikRouteSource) fetch() ([]homecore.Route, error) {
 	if s.apiURL == "" {
 		return nil, fmt.Errorf("traefik API URL is not configured")
 	}
@@ -113,9 +104,9 @@ func (s *RouteSource) fetch() ([]Route, error) {
 	return parseTraefikRouters(all), nil
 }
 
-func parseTraefikRouters(routers []traefikRouter) []Route {
+func parseTraefikRouters(routers []traefikRouter) []homecore.Route {
 	type candidate struct {
-		route Route
+		route homecore.Route
 		score int
 	}
 	byDomain := map[string]candidate{}
@@ -128,7 +119,7 @@ func parseTraefikRouters(routers []traefikRouter) []Route {
 		seenHost := map[string]bool{}
 		for _, h := range extractHosts(tr.Rule) {
 			h = strings.ToLower(strings.TrimSpace(h))
-			if !isLinkableDomain(h) || seenHost[h] {
+			if !homecore.IsLinkableDomain(h) || seenHost[h] {
 				continue
 			}
 			seenHost[h] = true
@@ -145,7 +136,7 @@ func parseTraefikRouters(routers []traefikRouter) []Route {
 		}
 		score := routerScore(tr)
 
-		r := Route{
+		r := homecore.Route{
 			Domain:   domain,
 			Aliases:  aliases,
 			Upstream: tr.Service,
@@ -166,7 +157,7 @@ func parseTraefikRouters(routers []traefikRouter) []Route {
 		byDomain[domain] = candidate{route: r, score: score}
 	}
 
-	routes := make([]Route, 0, len(byDomain))
+	routes := make([]homecore.Route, 0, len(byDomain))
 	for _, c := range byDomain {
 		routes = append(routes, c.route)
 	}
@@ -218,7 +209,6 @@ func extractHosts(rule string) []string {
 	var hosts []string
 	n := len(rule)
 	for i := 0; i < n; {
-		// Skip quoted strings outside Host(...) so literal text cannot match
 		if rule[i] == '`' || rule[i] == '"' {
 			q := rule[i]
 			i++
@@ -235,19 +225,16 @@ func extractHosts(rule string) []string {
 			continue
 		}
 		if i+5 <= n && strings.EqualFold(rule[i:i+4], "Host") && rule[i+4] == '(' {
-			// Ensure Host is not part of a longer identifier like MyHost(
 			if i > 0 && isIdentChar(rule[i-1]) {
 				i++
 				continue
 			}
-			// Check for preceding negation `!`
 			j := i - 1
 			for j >= 0 && (rule[j] == ' ' || rule[j] == '\t') {
 				j--
 			}
 			negated := j >= 0 && rule[j] == '!'
 
-			// Parse arguments until matching ')'
 			i += 5
 			for i < n && rule[i] != ')' {
 				if rule[i] == '`' || rule[i] == '"' {
@@ -272,7 +259,7 @@ func extractHosts(rule string) []string {
 				i++
 			}
 			if i < n {
-				i++ // consume ')'
+				i++
 			}
 			continue
 		}
@@ -285,25 +272,13 @@ func isIdentChar(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_'
 }
 
-// isLinkableDomain filters out rules a browser cannot open directly, like wildcards
-func isLinkableDomain(d string) bool {
-	if d == "" || strings.ContainsAny(d, "*/ ") {
-		return false
-	}
-	host := d
-	if h, _, err := net.SplitHostPort(d); err == nil {
-		host = h
-	}
-	return net.ParseIP(host) == nil
-}
-
-func (s *RouteSource) Routes() []Route {
+func (s *TraefikRouteSource) Routes() []homecore.Route {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]Route(nil), s.routes...)
+	return append([]homecore.Route(nil), s.routes...)
 }
 
-func (s *RouteSource) Status() (time.Time, error) {
+func (s *TraefikRouteSource) Status() (time.Time, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.lastSync, s.lastErr
