@@ -10,6 +10,9 @@ Network=host
 ReadOnly=true
 NoNewPrivileges=true
 DropCapability=ALL
+# Image runs non-root (UID/GID 65532). For rootless Podman, UserNS=keep-id maps
+# your host user cleanly to 65532; for rootful Podman, chown 65532:65532 /srv/traefik-home/data.
+UserNS=keep-id:uid=65532,gid=65532
 Volume=/srv/traefik-home/data:/data:Z
 Environment=DATA_DIR=/data
 Environment=LISTEN_ADDR=127.0.0.1:8099
